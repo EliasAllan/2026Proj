@@ -27,32 +27,97 @@ export default class Game extends Phaser.Scene {
 
 	constructor() {
 		super("Game");
+
+		// containers for ship graphics (player side)
+		this.playerShipSprites = [];
 	}
 
 	editorCreate() {
 		const background = this.add.image(512, 384, "background");
 		background.alpha = 0.5;
+		// UI panel on right side for tooltips and counters
+		// panel origin will be at 800px horizontally (approx), top at 50px
+		const panelX = 800;
+		const panelY = 50;
+		const panelWidth = 240;
+		const panelHeight = 300;
 
-		this.add.text(512, 30, "Enemy (shoot)", {
+		const panelBg = this.add.rectangle(panelX, panelY, panelWidth, panelHeight, 0x000000, 0.6)
+			.setOrigin(0, 0);
+
+		this.tooltipTexts = {};
+		this.tooltipTexts.enemy = this.add.text(panelX + 10, panelY + 10, "Enemy (shoot)", {
 			fontFamily: "Arial Black",
-			fontSize: "24px",
+			fontSize: "18px",
 			color: "#ffffff",
-			stroke: "#000000",
-			strokeThickness: 6
-		}).setOrigin(0.5);
-
-		this.add.text(512, 470, "Player (place ships then AI shoots here)", {
+			wordWrap: { width: panelWidth - 20 }
+		});
+		this.tooltipTexts.player = this.add.text(panelX + 10, panelY + 50, "Player (place ships then AI shoots here)", {
 			fontFamily: "Arial Black",
+			fontSize: "16px",
+			color: "#ffffff",
+			wordWrap: { width: panelWidth - 20 }
+		});
+		this.tooltipTexts.enemyShipsLeft = this.add.text(panelX + 10, panelY + 90, "Enemy ships left: 5", {
+			fontFamily: "Arial",
 			fontSize: "20px",
-			color: "#ffffff",
-			stroke: "#000000",
-			strokeThickness: 6
-		}).setOrigin(0.5);
+			color: "#ffff00"
+		});
 
 		this.events.emit("scene-awake");
 	}
 
 	/* START-USER-CODE */
+
+	// helper to render overlay on sunk enemy ship tiles
+	_drawEnemyShipOverlay(shipTiles) {
+		if (shipTiles.length === 0) return;
+		let horiz = true;
+		if (shipTiles.length > 1) {
+			horiz = shipTiles[0].y === shipTiles[1].y;
+		}
+		const start = shipTiles[0];
+		const px = GRID_X + start.x * CELL_SIZE;
+		const py = ENEMY_GRID_Y + start.y * CELL_SIZE;
+		const length = shipTiles.length;
+		const width = horiz ? CELL_SIZE * length - 2 : CELL_SIZE - 2;
+		const height = horiz ? CELL_SIZE - 2 : CELL_SIZE * length - 2;
+		this.add.rectangle(px, py, width, height, 0xff0000)
+			.setOrigin(0, 0)
+			.setAlpha(0.4);
+	}
+
+	updateEnemyShipsLeft() {
+		const remaining = this.enemyBoard.ships.filter(s => !s.sunk).length;
+		if (this.tooltipTexts && this.tooltipTexts.enemyShipsLeft) {
+			this.tooltipTexts.enemyShipsLeft.setText(`Enemy ships left: ${remaining}`);
+		}
+	}
+
+	revealEnemyShip(shipTiles) {
+		// draw overlay only on the sunk ship's tiles for immediate feedback
+		this._drawEnemyShipOverlay(shipTiles);
+	}
+
+	drawPlayerShip(startX, startY, length, horizontal) {
+		// convert grid coords to pixel coords for player's grid
+		const px = GRID_X + startX * CELL_SIZE;
+		const py = PLAYER_GRID_Y + startY * CELL_SIZE;
+		const width = horizontal ? CELL_SIZE * length - 2 : CELL_SIZE - 2;
+		const height = horizontal ? CELL_SIZE - 2 : CELL_SIZE * length - 2;
+		const rect = this.add.rectangle(px, py, width, height, 0x0044ff)
+			.setOrigin(0, 0)
+			.setDepth(-1); // draw behind cell outlines
+		this.playerShipSprites.push(rect);
+	}
+
+	revealEnemyShips() {
+		// show where the AI placed ships after game over for debugging/feedback
+		for (const ship of this.enemyBoard.ships) {
+			this._drawEnemyShipOverlay(ship.tiles);
+		}
+	}
+
 
 	buildGrid(startX, startY, clickHandler) {
 		const grid = [];
@@ -92,7 +157,9 @@ export default class Game extends Phaser.Scene {
 	}
 
 	paintPlayerShips() {
-		// Paint all ship tiles blue on the PLAYER grid
+		// Paint all ship tiles blue on the PLAYER grid.  We still colour individual cells
+		// for consistency with hit/miss markers but also draw a larger rectangle for each
+		// ship so it looks more like an actual boat.
 		for (let y = 0; y < GRID_SIZE; y++) {
 			for (let x = 0; x < GRID_SIZE; x++) {
 				if (this.playerBoard.shipsGrid[y][x] !== -1) {
@@ -113,6 +180,9 @@ export default class Game extends Phaser.Scene {
 			return;
 		}
 
+		// once the ship is placed in the model, draw a graphic for it
+		this.drawPlayerShip(x, y, length, this.horizontal);
+
 		this.fleetQueue.shift();
 		this.paintPlayerShips();
 
@@ -122,8 +192,10 @@ export default class Game extends Phaser.Scene {
 		if (this.fleetQueue.length === 0) {
 			console.log("Fleet complete!");
 			this.placementLabel.setText("Fleet complete! Shoot enemy (top grid).");
+			this.tooltipTexts.player.setText(this.placementLabel.text);
 		} else {
 			this.placementLabel.setText(`Place ship: ${this.fleetQueue[0]} (${this.horizontal ? "horizontal" : "vertical"})`);
+			this.tooltipTexts.player.setText(this.placementLabel.text);
 		}
 	}
 
@@ -143,13 +215,20 @@ export default class Game extends Phaser.Scene {
 				this.enemyGrid[t.y][t.x].marker.setText("X");
 			}
 
+			// immediately show the sunk ship
+			this.revealEnemyShip(res.shipTiles);
+
 			if (allShipsSunk(this.enemyBoard)) {
   this.winText.setText("YOU WIN");
   this.turn = "gameover";
   console.log("PLAYER WINS");
+  this.revealEnemyShips();
   return;
 }
 		}
+
+		// refresh counter after any shot
+		this.updateEnemyShipsLeft();
 
 		console.log("PLAYER shot:", res.result, x, y);
 
@@ -173,6 +252,7 @@ export default class Game extends Phaser.Scene {
   this.winText.setText("YOU LOSE");
   this.turn = "gameover";
   console.log("AI WINS");
+  this.revealEnemyShips();
 }
 		console.log("AI shot:", aiRes.result, aiPick.x, aiPick.y);
 
@@ -210,6 +290,9 @@ for (const len of fleet) {
 }
 console.log("Enemy fleet placed");
 
+		// show initial enemy ship count
+		this.updateEnemyShipsLeft();
+
 this.winText = this.add.text(512, 384, "", {
   fontFamily: "Arial Black",
   fontSize: "48px",
@@ -229,6 +312,9 @@ this.winText = this.add.text(512, 384, "", {
 			stroke: "#000000",
 			strokeThickness: 6
 		}).setOrigin(0.5);
+		// we will mirror this message in the sidebar and hide the on-grid label
+		this.tooltipTexts.player.setText(this.placementLabel.text);
+		this.placementLabel.setVisible(false);
 
 		// Build grids (IMPORTANT: create these BEFORE you reference them)
 		this.enemyGrid = this.buildGrid(GRID_X, ENEMY_GRID_Y, (x, y, cell) => {
@@ -247,6 +333,7 @@ this.winText = this.add.text(512, 384, "", {
 
 			if (this.fleetQueue.length > 0) {
 				this.placementLabel.setText(`Place ship: ${this.fleetQueue[0]} (${dir}) | R to rotate`);
+				this.tooltipTexts.player.setText(this.placementLabel.text);
 			}
 		});
 	}
